@@ -196,8 +196,9 @@
       "obsidian-git:Open Git source control": false
     }
   },
-  "active": "71d889b8563eac84",
+  "active": "248199ef4c81c52e",
   "lastOpenFiles": [
+    "add-frontmatter.sh",
     "public/测试/obsidian测试.md",
     "public/测试/obsidian编辑器测试2.md",
     "private/私密/私密.md",
