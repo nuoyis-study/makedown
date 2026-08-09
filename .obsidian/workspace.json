@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "private/私密/私密.md",
+                "file": "public/测试/obsidian编辑器编辑测试.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "私密"
+              "title": "obsidian编辑器编辑测试"
             }
           }
         ]
@@ -196,12 +196,13 @@
       "obsidian-git:Open Git source control": false
     }
   },
-  "active": "248199ef4c81c52e",
+  "active": "71d889b8563eac84",
   "lastOpenFiles": [
+    "private/私密/私密.md",
+    "public/测试/obsidian编辑器编辑测试.md",
     "add-frontmatter.sh",
     "public/测试/obsidian测试.md",
     "public/测试/obsidian编辑器测试2.md",
-    "private/私密/私密.md",
     "public/测试",
     "images/Pasted image 20260806194519.png",
     "images",
