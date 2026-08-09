@@ -1,0 +1,191 @@
+# sync-to-hexo.yml
+# 放在 Repo A (obsidian-sync) 的 .github/workflows/ 下
+#
+# 功能：
+#   1. 当 public/ 目录有变更时触发
+#   2. 处理 public/ 下所有 md 文件的 frontmatter
+#   3. 推送到 Repo B 的 source/_posts/
+#
+# 需要的 Secrets (在 makedown 仓库的 Settings → Secrets 配置)：
+#   HEXO_REPO_TOKEN - 一个有 repo 权限的 GitHub PAT (Fine-grained token)
+#                     用于 push 到 blog-inset
+
+name: Sync to Hexo Blog
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'public/**'
+
+  # 也支持手动触发
+  workflow_dispatch:
+
+# 避免同时跑多次
+concurrency:
+  group: sync-hexo
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # ── 1. 拉取 Repo A（当前仓库）──
+      - name: Checkout Repo A
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 需要完整 git history 来获取文件创建时间
+
+      # ── 2. 拉取 Repo B（Hexo 博客仓库）──
+      - name: Checkout Repo B
+        uses: actions/checkout@v4
+        with:
+          repository: nuoyis/blog-inset
+          token: ${{ secrets.HEXO_REPO_TOKEN }}
+          path: hexo-blog
+          fetch-depth: 1
+
+      # ── 3. 检查 public/ 是否存在 ──
+      - name: Check public directory
+        id: check
+        run: |
+          if [ -d "public" ] && [ -n "$(find public/ -type f -name '*.md' 2>/dev/null)" ]; then
+            echo "has_content=true" >> "$GITHUB_OUTPUT"
+            echo "✓ public/ 目录存在且有 md 文件"
+          else
+            echo "has_content=false" >> "$GITHUB_OUTPUT"
+            echo "⚠ public/ 目录不存在或无 md 文件，跳过"
+          fi
+
+      # ── 4. 处理 public/ 下的 md 文件，添加/修复 frontmatter ──
+      - name: Process frontmatter
+        if: steps.check.outputs.has_content == 'true'
+        run: |
+          chmod +x add-frontmatter.sh
+          ./add-frontmatter.sh public/
+
+      # ── 5. 智能增量同步到 Repo B 的 source/_posts/ ──
+      - name: Sync to Hexo source
+        if: steps.check.outputs.has_content == 'true'
+        run: |
+          TARGET="hexo-blog/source/_posts"
+          STAGING=$(mktemp -d)
+
+          mkdir -p "$TARGET"
+
+          # ── 5a. 把 public/ 打平到临时目录 ──
+          cd public/
+          find . -mindepth 1 -type f \( -name "*.md" -o -name "*.markdown" \) | while read -r file; do
+            [[ "$file" == */.* ]] && continue
+
+            filename=$(basename "$file")
+
+            # 同名文件加分类前缀
+            if [ -f "$STAGING/$filename" ]; then
+              dir_prefix=$(echo "$file" | sed 's|^\./||' | cut -d'/' -f1)
+              if [ "$dir_prefix" != "$filename" ]; then
+                filename="${dir_prefix}-${filename}"
+              fi
+            fi
+
+            cp "$file" "$STAGING/$filename"
+          done
+          cd ..
+
+          echo "📁 临时目录文件:"
+          ls "$STAGING/"
+          echo ""
+          echo "📁 _posts 现有文件:"
+          ls "$TARGET/" 2>/dev/null || echo "(空)"
+          echo ""
+
+          # ── 5b. 去掉 md 文件的 YAML frontmatter，只留正文 ──
+          strip_frontmatter() {
+            awk '
+              BEGIN { found=0; in_fm=0 }
+              /^---[[:space:]]*$/ {
+                if (found == 0) { found=1; in_fm=1; next }
+                else if (in_fm == 1) { in_fm=0; next }
+              }
+              in_fm == 0 { print }
+            ' "$1"
+          }
+
+          # ── 5c. 逐个文件比对，智能同步 ──
+          added=0
+          updated=0
+          skipped=0
+
+          for staging_file in "$STAGING"/*.md "$STAGING"/*.markdown; do
+            [ -f "$staging_file" ] || continue
+            filename=$(basename "$staging_file")
+            target_file="$TARGET/$filename"
+
+            if [ ! -f "$target_file" ]; then
+              # _posts 里没有 → 新文章，带头部复制
+              cp "$staging_file" "$target_file"
+              echo "➕ 新增: $filename"
+              ((added++)) || true
+            else
+              # _posts 里有 → 比较正文是否变化
+              staging_body=$(strip_frontmatter "$staging_file")
+              target_body=$(strip_frontmatter "$target_file")
+
+              staging_sha=$(echo "$staging_body" | sha256sum | cut -d' ' -f1)
+              target_sha=$(echo "$target_body" | sha256sum | cut -d' ' -f1)
+
+              if [ "$staging_sha" != "$target_sha" ]; then
+                # 正文有变化 → 替换正文，保留 _posts 原来的头部
+                original_fm=$(awk '
+                  BEGIN { found=0; in_fm=0 }
+                  /^---[[:space:]]*$/ {
+                    if (found == 0) { found=1; in_fm=1; print; next }
+                    else if (in_fm == 1) { in_fm=0; print; next }
+                  }
+                  in_fm == 1 { print }
+                ' "$target_file")
+
+                new_body=$(strip_frontmatter "$staging_file")
+
+                # 写入：原头部 + 新正文
+                { echo "$original_fm"; echo ""; echo "$new_body"; } > "$target_file"
+                echo "🔄 更新: $filename (保留原头部)"
+                ((updated++)) || true
+              else
+                echo "⏭️  跳过: $filename (内容无变化)"
+                ((skipped++)) || true
+              fi
+            fi
+          done
+
+          rm -rf "$STAGING"
+
+          echo ""
+          echo "✓ 同步完成: 新增 $added | 更新 $updated | 跳过 $skipped"
+
+      # ── 6. 提交并推送到 Repo B ──
+      - name: Push to Repo B
+        if: steps.check.outputs.has_content == 'true'
+        run: |
+          cd hexo-blog
+
+          # 配置 git
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # 先 add，再检查是否有实际差异（包含未跟踪的新文件）
+          git add source/_posts/
+
+          echo "📋 Git status:"
+          git status --short
+          echo ""
+
+          if git diff --cached --quiet; then
+            echo "没有变更，跳过推送"
+            exit 0
+          fi
+
+          git commit -m "chore: sync articles from obsidian [$(date +%Y-%m-%d)]"
+          git push origin HEAD
+
+          echo "✓ 已推送到 Hexo 仓库"
