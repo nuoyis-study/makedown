@@ -40,7 +40,7 @@ jobs:
       - name: Checkout Repo B
         uses: actions/checkout@v4
         with:
-          repository: nuoyis/blog-inset
+          repository: nuoyis-study/hexo-blog-settings
           token: ${{ secrets.HEXO_REPO_TOKEN }}
           path: hexo-blog
           fetch-depth: 1
